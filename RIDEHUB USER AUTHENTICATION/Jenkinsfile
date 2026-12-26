@@ -1,6 +1,22 @@
 pipeline {
     agent any
 
+    options {
+        disableConcurrentBuilds()
+        timestamps()
+    }
+
+    environment {
+        AWS_REGION         = 'ap-south-2'
+        AWS_ACCOUNT_ID     = '115628507548'
+        ECR_REPOSITORY     = 'ridehub-user-auth-service'
+        ECR_REGISTRY       = "${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
+        CONTAINER_NAME     = 'ridehub-user-auth-service'
+        CONTAINER_PORT     = '8082'
+        EC2_HOST           = 'ec2-user@ec2-18-60-58-161.ap-south-2.compute.amazonaws.com'
+        SERVICE_DIR        = 'RIDEHUB USER AUTHENTICATION'
+    }
+
     stages {
 
         stage('Checkout') {
@@ -19,12 +35,9 @@ pipeline {
 
         stage('Test') {
             steps {
-                dir('RIDEHUB USER AUTHENTICATION') {
+                dir("${SERVICE_DIR}") {
                     withCredentials([
-                        string(
-                            credentialsId: 'ridehub-db-url',
-                            variable: 'DB_URL'
-                        ),
+                        string(credentialsId: 'ridehub-db-url', variable: 'DB_URL'),
                         usernamePassword(
                             credentialsId: 'ridehub-db',
                             usernameVariable: 'DB_USERNAME',
@@ -39,7 +52,7 @@ pipeline {
 
         stage('Build') {
             steps {
-                dir('RIDEHUB USER AUTHENTICATION') {
+                dir("${SERVICE_DIR}") {
                     sh 'mvn package -DskipTests'
                 }
             }
@@ -47,7 +60,7 @@ pipeline {
 
         stage('Docker Build') {
             steps {
-                dir('RIDEHUB USER AUTHENTICATION') {
+                dir("${SERVICE_DIR}") {
                     sh 'docker build -t ridehub-auth-service:${BUILD_NUMBER} .'
                 }
             }
@@ -55,36 +68,26 @@ pipeline {
 
         stage('Push to ECR') {
             steps {
-                dir('RIDEHUB USER AUTHENTICATION') {
+                dir("${SERVICE_DIR}") {
                     withCredentials([
-                        [$class: 'AmazonWebServicesCredentialsBinding',
-                         credentialsId: 'aws-ecr']
+                        [$class: 'AmazonWebServicesCredentialsBinding', credentialsId: 'aws-ecr']
                     ]) {
                         sh '''
-                            AWS_REGION="ap-south-2"
-                            AWS_ACCOUNT_ID="115628507548"
-                            ECR_REPOSITORY="ridehub-user-auth-service"
+                            set -euo pipefail
 
-                            ECR_REGISTRY="$AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com"
-
-                            ECR_IMAGE="$ECR_REGISTRY/$ECR_REPOSITORY:ridehub-auth-service-$BUILD_NUMBER"
+                            ECR_IMAGE="${ECR_REGISTRY}/${ECR_REPOSITORY}:ridehub-auth-service-${BUILD_NUMBER}"
 
                             echo "Logging in to Amazon ECR..."
-
-                            aws ecr get-login-password --region "$AWS_REGION" | \
-                            docker login --username AWS --password-stdin "$ECR_REGISTRY"
+                            aws ecr get-login-password --region "${AWS_REGION}" | \
+                                docker login --username AWS --password-stdin "${ECR_REGISTRY}"
 
                             echo "Tagging Docker image..."
-
-                            docker tag \
-                            "ridehub-auth-service:$BUILD_NUMBER" \
-                            "$ECR_IMAGE"
+                            docker tag "ridehub-auth-service:${BUILD_NUMBER}" "${ECR_IMAGE}"
 
                             echo "Pushing Docker image to ECR..."
+                            docker push "${ECR_IMAGE}"
 
-                            docker push "$ECR_IMAGE"
-
-                            echo "Successfully pushed: $ECR_IMAGE"
+                            echo "Successfully pushed: ${ECR_IMAGE}"
                         '''
                     }
                 }
@@ -93,78 +96,67 @@ pipeline {
 
         stage('Deploy to EC2') {
             steps {
-                dir('RIDEHUB USER AUTHENTICATION') {
+                dir("${SERVICE_DIR}") {
                     withCredentials([
-                        string(
-                            credentialsId: 'ridehub-db-url',
-                            variable: 'DB_URL'
-                        ),
+                        string(credentialsId: 'ridehub-db-url', variable: 'DB_URL'),
                         usernamePassword(
                             credentialsId: 'ridehub-db',
                             usernameVariable: 'DB_USERNAME',
                             passwordVariable: 'DB_PASSWORD'
                         ),
-                        string(
-                            credentialsId: 'ridehub-jwt-secret',
-                            variable: 'JWT_SECRET'
-                        )
+                        string(credentialsId: 'ridehub-jwt-secret', variable: 'JWT_SECRET')
                     ]) {
                         sshagent(credentials: ['ec2-ssh-key']) {
                             sh '''
-                                AWS_REGION="ap-south-2"
-                                AWS_ACCOUNT_ID="115628507548"
-                                ECR_REPOSITORY="ridehub-user-auth-service"
-                                ECR_REGISTRY="$AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com"
-                                ECR_IMAGE="$ECR_REGISTRY/$ECR_REPOSITORY:ridehub-auth-service-$BUILD_NUMBER"
+                                set -euo pipefail
+                                trap 'rm -f deploy.env' EXIT
 
-                                # NOTE: EC2 public DNS/IP changes on stop/start unless an Elastic IP is attached.
-                                # If the instance is ever stopped and restarted, update this value again.
-                                EC2_HOST="ec2-user@ec2-18-60-58-161.ap-south-2.compute.amazonaws.com"
-                                # -------------------------------------------
-                                CONTAINER_NAME="ridehub-user-auth-service"
-                                CONTAINER_PORT="8082"
+                                ECR_IMAGE="${ECR_REGISTRY}/${ECR_REPOSITORY}:ridehub-auth-service-${BUILD_NUMBER}"
 
                                 echo "Writing temporary env file for remote deploy..."
-                                cat > deploy.env <<EOF
-DB_URL=${DB_URL}
-DB_USERNAME=${DB_USERNAME}
-DB_PASSWORD=${DB_PASSWORD}
-JWT_SECRET=${JWT_SECRET}
-EOF
+                                printf 'DB_URL=%s\nDB_USERNAME=%s\nDB_PASSWORD=%s\nJWT_SECRET=%s\n' \
+                                    "${DB_URL}" "${DB_USERNAME}" "${DB_PASSWORD}" "${JWT_SECRET}" > deploy.env
+                                chmod 600 deploy.env
 
                                 echo "Copying env file to EC2 instance..."
-                                scp -o StrictHostKeyChecking=no deploy.env ${EC2_HOST}:/home/ec2-user/deploy.env
+                                scp -o StrictHostKeyChecking=no deploy.env "${EC2_HOST}:/home/ec2-user/deploy.env"
 
                                 echo "Deploying on EC2 instance..."
-                                ssh -o StrictHostKeyChecking=no ${EC2_HOST} bash -s <<EOF
-set -e
+                                ssh -o StrictHostKeyChecking=no "${EC2_HOST}" \
+                                    "AWS_REGION='${AWS_REGION}' ECR_REGISTRY='${ECR_REGISTRY}' ECR_IMAGE='${ECR_IMAGE}' CONTAINER_NAME='${CONTAINER_NAME}' CONTAINER_PORT='${CONTAINER_PORT}' bash -s" <<'EOF'
+set -euo pipefail
+trap 'rm -f /home/ec2-user/deploy.env' EXIT
 
 echo "Logging in to ECR on the instance..."
-aws ecr get-login-password --region ${AWS_REGION} | \
-  docker login --username AWS --password-stdin ${ECR_REGISTRY}
+aws ecr get-login-password --region "${AWS_REGION}" | \
+    docker login --username AWS --password-stdin "${ECR_REGISTRY}"
 
 echo "Pulling new image..."
-docker pull ${ECR_IMAGE}
+docker pull "${ECR_IMAGE}"
 
-echo "Stopping old container (if running)..."
-docker stop ${CONTAINER_NAME} || true
-docker rm ${CONTAINER_NAME} || true
+echo "Removing existing container with same name (if any)..."
+docker rm -f "${CONTAINER_NAME}" 2>/dev/null || true
+
+echo "Checking for any container publishing port ${CONTAINER_PORT}..."
+CONFLICT_IDS=$(docker ps -aq --filter "publish=${CONTAINER_PORT}")
+if [ -n "${CONFLICT_IDS}" ]; then
+    echo "Removing conflicting containers: ${CONFLICT_IDS}"
+    docker rm -f ${CONFLICT_IDS}
+fi
 
 echo "Starting new container..."
 docker run -d \
-  --name ${CONTAINER_NAME} \
-  --restart unless-stopped \
-  -p ${CONTAINER_PORT}:${CONTAINER_PORT} \
-  --env-file /home/ec2-user/deploy.env \
-  ${ECR_IMAGE}
+    --name "${CONTAINER_NAME}" \
+    --restart unless-stopped \
+    -p "${CONTAINER_PORT}:${CONTAINER_PORT}" \
+    --env-file /home/ec2-user/deploy.env \
+    "${ECR_IMAGE}"
 
-rm -f /home/ec2-user/deploy.env
+echo "Pruning old unused images..."
+docker image prune -f --filter "until=24h" >/dev/null 2>&1 || true
 
 echo "Deployed ${ECR_IMAGE} as ${CONTAINER_NAME}"
 EOF
-
-                                echo "Cleaning up local env file..."
-                                rm -f deploy.env
 
                                 echo "Deployment complete."
                             '''
@@ -176,10 +168,14 @@ EOF
     }
 
     post {
+        always {
+            dir("${SERVICE_DIR}") {
+                sh 'rm -f deploy.env'
+            }
+        }
         success {
             echo 'Tests, build, push, and deploy completed successfully!'
         }
-
         failure {
             echo 'Pipeline failed. Check the Jenkins console output.'
         }
