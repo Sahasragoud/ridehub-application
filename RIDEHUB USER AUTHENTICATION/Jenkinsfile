@@ -121,7 +121,7 @@ pipeline {
                                 # If the instance is ever stopped and restarted, update this value again.
                                 EC2_HOST="ec2-user@ec2-18-60-58-161.ap-south-2.compute.amazonaws.com"
                                 # -------------------------------------------
-                                CONTAINER_NAME="ridehub-app-user-authentication-service"
+                                CONTAINER_NAME="ridehub-user-auth-service"
                                 CONTAINER_PORT="8082"
 
                                 echo "Writing temporary env file for remote deploy..."
