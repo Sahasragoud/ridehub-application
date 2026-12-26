@@ -113,7 +113,7 @@ pipeline {
                             sh '''
                                 AWS_REGION="ap-south-2"
                                 AWS_ACCOUNT_ID="115628507548"
-                                ECR_REPOSITORY="ridehub-app-deploy-admin"
+                                ECR_REPOSITORY="ridehub-user-auth-service"
                                 ECR_REGISTRY="$AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com"
                                 ECR_IMAGE="$ECR_REGISTRY/$ECR_REPOSITORY:ridehub-auth-service-$BUILD_NUMBER"
 
@@ -121,7 +121,7 @@ pipeline {
                                 # If the instance is ever stopped and restarted, update this value again.
                                 EC2_HOST="ec2-user@ec2-40-192-66-77.ap-south-2.compute.amazonaws.com"
                                 # -------------------------------------------
-                                CONTAINER_NAME="ridehub-auth-service"
+                                CONTAINER_NAME="ridehub-app-user-authentication-service"
                                 CONTAINER_PORT="8082"
 
                                 echo "Writing temporary env file for remote deploy..."
